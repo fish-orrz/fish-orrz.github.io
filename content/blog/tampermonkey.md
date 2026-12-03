@@ -86,6 +86,8 @@ https://myrddev.deltaww.com
 
 https://www.daybuy.tw/
 
+#### 擋廣告
+
 ```bash
 // ==UserScript==
 // @name         Daybuy Hide Ads
@@ -157,33 +159,34 @@ https://www.daybuy.tw/
     return parts.join(' > ');
   }
 })();
+```
 
-// 整理資料並存成 csv
+#### 標題存成 csv
+
+```bash
 // ==UserScript==
-// @name         Daybuy Home → CSV
-// @version      1.2
-// @description  auto-scroll + survive page navigation, "=" to start/stop
+// @name         Daybuy Home → CSV (manual)
+// @version      2.0
+// @description  button1: download CSV, button2: next page. No auto scroll.
 // @match        https://www.daybuy.tw/
 // @match        https://www.daybuy.tw/page/*
 // @run-at       document-idle
 // @grant        none
 // ==/UserScript==
 (function () {
-  const CFG = { maxItems: 300, waitMs: 1500, idleRounds: 4, requireCats: true,
-                titleSel: 'h2 a[href*="/costco/"]' };
-  const K_ITEMS = 'ac_items', K_RUN = 'ac_run', K_IDLE = 'ac_idle';
-  console.log('[AC] loaded', location.href);
+  const TITLE_SEL = 'h2 a[href*="/costco/"]';
+  const REQUIRE_CATS = true;                  // true = 排除側邊欄(沒有分類標籤的)
+  const K = 'ac_items';
+  console.log('[AC] v2.0 loaded', location.href);
 
-  const sleep = ms => new Promise(r => setTimeout(r, ms));
   const clean = s => (s || '').replace(/\s+/g, ' ').trim();
   const DATE = /\d{4}-\d{2}-\d{2}/;
-
-  const items = new Map(JSON.parse(sessionStorage.getItem(K_ITEMS) || '[]'));
-  const persist = () => sessionStorage.setItem(K_ITEMS, JSON.stringify([...items]));
+  const items = new Map(JSON.parse(sessionStorage.getItem(K) || '[]'));
+  const persist = () => sessionStorage.setItem(K, JSON.stringify([...items]));
 
   function cardOf(a) {
     let el = a;
-    while (el.parentElement && el.parentElement.querySelectorAll(CFG.titleSel).length === 1) el = el.parentElement;
+    while (el.parentElement && el.parentElement.querySelectorAll(TITLE_SEL).length === 1) el = el.parentElement;
     return el;
   }
 
@@ -197,76 +200,70 @@ https://www.daybuy.tw/
     const desc = card.innerText.split('\n').map(clean).filter(Boolean)
       .filter(l => l !== title && !DATE.test(l) && l !== author && !cats.includes(l) && !l.startsWith('by '))
       .sort((x, y) => y.length - x.length)[0] || '';
-    return { title, url, cats: [...new Set(cats)].join(' / '), author, date, desc, card };
+    return { title, url, cats: [...new Set(cats)].join(' / '), author, date, desc };
   }
 
-  let warned = false;
   function collect() {
-    const links = document.querySelectorAll(CFG.titleSel);
     let added = 0;
-    links.forEach(a => {
+    document.querySelectorAll(TITLE_SEL).forEach(a => {
       if (items.has(a.href)) return;
       const r = parse(a);
-      if (CFG.requireCats && !r.cats) {
-        if (!warned) { warned = true; console.warn('[AC] 無分類標籤,略過。卡片範例:', r.card.outerHTML.slice(0, 1500)); }
-        return;
-      }
-      const { card, ...row } = r; items.set(a.href, row); added++;
+      if (REQUIRE_CATS && !r.cats) return;
+      items.set(a.href, r); added++;
     });
-    persist();
-    console.log(`[AC] titles on page=${links.length}, added=${added}, total=${items.size}`);
+    if (added) persist();
+    label();
+    return added;
   }
 
-  let running = false;
-  async function run() {
-    if (running) return;
-    running = true; sessionStorage.setItem(K_RUN, '1');
-    let idle = +sessionStorage.getItem(K_IDLE) || 0;
-    while (sessionStorage.getItem(K_RUN) === '1' && items.size < CFG.maxItems && idle < CFG.idleRounds) {
-      const before = items.size;
-      collect();
-      scrollTo(0, document.documentElement.scrollHeight);
-      await sleep(CFG.waitMs);
-      collect();
-      idle = items.size === before ? idle + 1 : 0;
-      sessionStorage.setItem(K_IDLE, idle);
-      btn.textContent = `抓取中 ${items.size} 筆(= 停止)`;
-    }
-    running = false;
-    sessionStorage.setItem(K_RUN, '0'); sessionStorage.setItem(K_IDLE, 0);
-    btn.textContent = '抓取並匯出 CSV (=)';
-    save([...items.values()]);
-  }
+  const curPage = () => +(location.pathname.match(/\/page\/(\d+)/) || [0, 1])[1];
 
-  function stop() { sessionStorage.setItem(K_RUN, '0'); }   // 迴圈下一輪會結束並匯出
-
-  function save(list) {
-    console.log('[AC] save called, items =', list.length);
-    if (!list.length) return alert('沒抓到資料,請看 Console 的 [AC] 訊息');
+  function download() {
+    collect();
+    const list = [...items.values()];
+    console.log('[AC] download, items =', list.length);
+    if (!list.length) return alert('目前沒有資料,請看 Console');
     const esc = v => `"${String(v).replace(/"/g, '""')}"`;
-    const rows = [['標題','連結','分類','作者','日期','說明'], ...list.map(r => [r.title, r.url, r.cats, r.author, r.date, r.desc])];
+    const rows = [['標題', '連結', '分類', '作者', '日期', '說明'],
+      ...list.map(r => [r.title, r.url, r.cats, r.author, r.date, r.desc])];
     const csv = '\ufeff' + rows.map(r => r.map(esc).join(',')).join('\r\n');
     const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
     const a = document.createElement('a');
     a.href = url; a.download = `daybuy_${Date.now()}.csv`; a.style.display = 'none';
     document.body.appendChild(a); a.click();
     setTimeout(() => { a.remove(); URL.revokeObjectURL(url); }, 10000);
-    sessionStorage.removeItem(K_ITEMS); items.clear();
   }
 
-  const btn = document.createElement('button');
-  btn.textContent = '抓取並匯出 CSV (=)';
-  btn.style.cssText = 'position:fixed;right:12px;bottom:12px;z-index:2147483647;padding:8px 12px;cursor:pointer;';
-  const toggle = () => (sessionStorage.getItem(K_RUN) === '1' ? stop() : run());
-  btn.onclick = toggle;
-  document.body.appendChild(btn);
-  addEventListener('keydown', e => { if (e.key === '=') toggle(); }, true);
+  function nextPage() {
+    collect();                                  // 翻頁前先存目前這頁
+    const n = curPage() + 1;
+    console.log('[AC] go to page', n);
+    location.href = `https://www.daybuy.tw/page/${n}/`;
+  }
 
-  // 換頁後自動接續
-  if (sessionStorage.getItem(K_RUN) === '1') { console.log('[AC] resume after navigation'); setTimeout(run, 1500); }
+  // 浮動按鈕
+  const bar = document.createElement('div');
+  bar.style.cssText = 'position:fixed;right:12px;bottom:12px;z-index:2147483647;display:flex;flex-direction:column;gap:6px;';
+  const mk = fn => { const b = document.createElement('button'); b.style.cssText = 'padding:8px 12px;cursor:pointer;'; b.onclick = fn; bar.appendChild(b); return b; };
+  const bDl = mk(download), bNext = mk(nextPage);
+  document.body.appendChild(bar);
+
+  function label() {
+    bDl.textContent = `下載 CSV(已累積 ${items.size} 筆)`;
+    bNext.textContent = `下一頁(目前第 ${curPage()} 頁)`;
+  }
+
+  // 頁面內容變動(例如主題自動載入)只更新計數,不捲動
+  let t; new MutationObserver(() => { clearTimeout(t); t = setTimeout(collect, 500); })
+    .observe(document.body, { childList: true, subtree: true });
+
+  collect();
 })();
+```
 
+#### 精簡頁面
 
+```bash
 // 精簡頁面
 // ==UserScript==
 // @name         Daybuy Titles Only
